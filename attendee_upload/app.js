@@ -24,12 +24,25 @@
      TypeName = Grouper = "QI Clinic", EventTypeID = 19, Medium = Online,
      LengthHours = 0.5, Scheduled = 1, Completed = 1; the rest are blank
      (the facilitators are added by hand).
+   A third choice, Bespoke or ad hoc events, takes any list of Full Name (or
+   First Name and Last Name), Email and the event date and time, found by
+   heading or, without one, by what the columns hold (an @ for the email, a
+   date for the date). The event type is chosen from a dropdown of the same
+   event types list:
+     TypeName, EventTypeID, Medium, LengthHours = the chosen event type
+     Name      = the event type (without a leading "CITI:" etc.) plus
+                 " dd/mm/yyyy" from the event date, unless it's an eLearning
+     the event date goes to ElearningCompletionDate when the Medium is
+                 elearning, otherwise to EventDate; rows without a date take
+                 the date and time given on the right, if any
+     Scheduled = 1, Completed = 1; the rest are blank.
    The attendee list never leaves the browser and nothing is stored. */
 (function () {
   const $ = id => document.getElementById(id);
   const els = {
     data: $("data"), detected: $("detected"), result: $("result"),
-    fileIn: $("fileIn"), mode: $("mode")
+    fileIn: $("fileIn"), mode: $("mode"),
+    evType: $("evType"), evDate: $("evDate"), adhocOpts: $("adhocOpts")
   };
   const TYPES_URL = "/attendee_upload/event_types.json";
 
@@ -72,11 +85,20 @@
       modeHint: "Bookings from the QI Clinic form. Add the facilitators yourself after pasting into the list.",
       emptyMsg: "Paste or upload the QI Clinic bookings on the left.",
       label: "QI Clinic bookings"
+    },
+    adhoc: {
+      cols: null, sheet: null, file: "adhoc-event-upload",
+      title: "Attendee list (bespoke or ad hoc event)",
+      colsHint: "Full Name (or First Name and Last Name), Email and the event date and time, in any order, with or without a heading row. Other columns are ignored when there are headings.",
+      placeholder: "Full Name\tEmail\tEvent date\nAlex Morgan\talex.morgan@example.nhs.uk\t04/12/2026 10:00",
+      uploadHint: "Upload takes an .xlsx, .xlsm or .csv. In a workbook it uses the first sheet with name and email headings, or else the first sheet.",
+      modeHint: "Any list of attendees for one event. Choose the event type below.",
+      emptyMsg: "Paste or upload the attendee list on the left, then choose the event type.",
+      label: "Bespoke or ad hoc events"
     }
   };
   let mode = "coh";
   const M = () => MODES[mode];
-  const other = () => (mode === "coh" ? "clinic" : "coh");
 
   /* ---------- event types (from event_types.json) ---------- */
   let types = [];
@@ -86,6 +108,22 @@
     types.forEach(t => { if (norm(t.course) && !m.has(key(t.course))) m.set(key(t.course), t); });
     return m;
   }
+  // The event types for the ad hoc dropdown: one per EventTypeID, A to Z.
+  function typeChoices() {
+    const seen = new Map();
+    types.forEach(t => { if (norm(t.typeName) && !seen.has(String(t.eventTypeId))) seen.set(String(t.eventTypeId), t); });
+    return [...seen.values()].sort((a, b) => norm(a.typeName).localeCompare(norm(b.typeName), "en", { sensitivity: "base" }));
+  }
+  function fillTypes() {
+    const keep = els.evType.value;
+    els.evType.innerHTML = '<option value="">' + (typesError ? "The event types couldn’t be loaded" : "Choose an event type…") + "</option>" +
+      typeChoices().map(t => '<option value="' + esc(t.eventTypeId) + '">' + esc(norm(t.typeName)) + " (" + esc(norm(t.medium)) + ", " + esc(t.lengthHours) + " h)</option>").join("");
+    els.evType.value = keep;
+    if (els.evType.value !== keep) els.evType.value = "";
+  }
+  const chosenType = () => typeChoices().find(t => String(t.eventTypeId) === els.evType.value) || null;
+  // Names as the COH rules give them: no leading "CITI:", "CITI Bitesize series:" or "CITI Academy:"
+  const shortName = s => norm(s).replace(/^CITI(?:\s+(?:Bitesize\s+series|Academy))?:\s*/i, "");
 
   /* ---------- reading the attendee export ---------- */
   // Tab-separated (as Excel pastes) or comma-separated. A field that starts
@@ -125,6 +163,48 @@
     }
     return { header: false, idx: want.map((w, i) => i) };
   }
+
+  // Ad hoc lists: find Full Name (or First Name and Last Name), Email and the
+  // event date by heading; without a heading row, by what the columns hold.
+  function headRole(h) {
+    const k = key(h).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!k) return null;
+    if (/\be ?mail\b/.test(k)) return "email";
+    if (/\b(first|fore|given)\s?name\b|\bforename\b/.test(k)) return "first";
+    if (/\b(last|family|sur)\s?name\b|\bsurname\b/.test(k)) return "last";
+    if (/\b(date|time|when|start)\b|datetime/.test(k)) return "date";
+    if (/\bname\b|^(attendee|delegate|participant|learner)s?$/.test(k)) return "full";
+    return null;
+  }
+  function adhocMap(rows) {
+    const first = rows[0] || [];
+    const idx = {};
+    if (!first.some(v => /@/.test(v))) first.forEach((h, i) => { const r = headRole(h); if (r && idx[r] == null) idx[r] = i; });
+    if (Object.keys(idx).length >= 2 && (idx.full != null || idx.first != null || idx.last != null || idx.email != null)) {
+      return { header: true, idx };
+    }
+    // No heading row: the column with the most @ is Email, the one with the
+    // most dates is the date, and the other text columns are Full Name, or
+    // First Name then Last Name.
+    const body = rows.filter(r => r.some(v => norm(v) !== "")).slice(0, 50);
+    const width = Math.max(0, ...body.map(r => r.length));
+    const at = [], dates = [], text = [];
+    for (let c = 0; c < width; c++) {
+      const vals = body.map(r => norm(r[c])).filter(Boolean);
+      at[c] = vals.filter(v => /@/.test(v)).length;
+      dates[c] = vals.filter(v => slotDate(v)).length;
+      text[c] = vals.length;
+    }
+    const best = (arr, skip) => { let b = -1; arr.forEach((n, c) => { if (n > 0 && !skip.includes(c) && (b < 0 || n > arr[b])) b = c; }); return b; };
+    const out = {};
+    const e = best(at, []); if (e >= 0) out.email = e;
+    const d = best(dates, [e]); if (d >= 0) out.date = d;
+    const rest = [];
+    for (let c = 0; c < width; c++) if (c !== e && c !== d && text[c] && dates[c] < text[c]) rest.push(c);
+    if (rest.length >= 2) { out.first = rest[0]; out.last = rest[1]; } else if (rest.length) out.full = rest[0];
+    return { header: false, idx: out };
+  }
+  const mapFor = rows => (mode === "adhoc" ? adhocMap(rows) : columnMap(rows));
 
   // Dates as Excel pastes them (dd/mm/yyyy or dd-Mon-yy, with or without a
   // time), as the workbook reader gives them (yyyy-mm-dd hh:mm) or as an
@@ -185,11 +265,58 @@
     const text = els.data.value;
     if (!text.trim()) return null;
     const rows = splitText(text);
-    const map = columnMap(rows);
-    const looksOther = !map.header && columnMap(rows, MODES[other()].cols).header;
-    const built = mode === "clinic" ? buildClinic(rows, map) : buildCoh(rows, map);
-    built.looksOther = looksOther;
+    const map = mapFor(rows);
+    const built = mode === "clinic" ? buildClinic(rows, map) : mode === "adhoc" ? buildAdhoc(rows, map) : buildCoh(rows, map);
+    built.looksOther = suggestMode(rows, map, built);
     return built;
+  }
+  // Another format whose headings match better, if there is one.
+  function suggestMode(rows, map, built) {
+    for (const k of Object.keys(MODES)) {
+      if (k !== mode && MODES[k].cols && !map.header && columnMap(rows, MODES[k].cols).header) return k;
+    }
+    if (mode !== "adhoc" && adhocMap(rows).header && (!map.header || built.missingCols.length)) return "adhoc";
+    return null;
+  }
+
+  function buildAdhoc(rows, map) {
+    const t = chosenType();
+    const fallback = els.evDate.value ? parseDate(els.evDate.value) : null;
+    const g = (r, role) => (map.idx[role] == null ? "" : norm(r[map.idx[role]]));
+    const elearning = !!t && key(t.medium) === "elearning";
+    const dateCol = elearning ? "ElearningCompletionDate" : "EventDate";
+    const typeName = t ? norm(t.typeName) : "";
+    const named = shortName(typeName);
+    let badDates = 0, noEmail = 0, noName = 0;
+    const body = (map.header ? rows.slice(1) : rows).filter(r => r.some(v => norm(v) !== ""));
+    const out = body.map(r => {
+      const fullName = g(r, "full") || norm(g(r, "first") + " " + g(r, "last"));
+      const email = g(r, "email"), rawDate = g(r, "date");
+      const dt = rawDate ? slotDate(rawDate) : fallback;
+      if (!dt) badDates++;
+      if (!email) noEmail++;
+      if (!fullName) noName++;
+      const v = {
+        FullName: fullName,
+        TypeName: typeName,
+        EventTypeID: t ? t.eventTypeId : "",
+        Name: t ? (dt && !/elearning/i.test(typeName) ? named + " " + dayText(dt) : named) : "",
+        Medium: t ? t.medium : "",
+        LengthHours: t ? t.lengthHours : "",
+        EventDate: "",
+        ElearningCompletionDate: "",
+        Scheduled: 1,
+        Completed: 1,
+        Email: email
+      };
+      if (dt) v[dateCol] = dateText(dt);
+      return { v, dt, dateCol, dateStyle: "date", matched: !!t, ok: !!(t && dt && fullName && email), rawDate };
+    });
+    const missingCols = [];
+    if (map.idx.full == null && map.idx.first == null && map.idx.last == null) missingCols.push("Full Name (or First Name and Last Name)");
+    if (map.idx.email == null) missingCols.push("Email");
+    if (map.idx.date == null && !fallback) missingCols.push("Event date");
+    return { rows: out, header: map.header, unmatched: [], badDates, noEmail, noName, noType: !t, missingCols, fallback };
   }
 
   function buildClinic(rows, map) {
@@ -268,13 +395,15 @@
     const c = current, n = c.rows.length;
     const clinic = mode === "clinic";
     els.detected.textContent = n + (clinic ? " booking" : " attendee row") + (n === 1 ? "" : "s") + (c.header ? ", heading row found." :
-      clinic ? ", no heading row, so columns are read in Selection sheet order (A to J)." : ", no heading row, so columns are read in Sheet 1 order (A to O).");
+      clinic ? ", no heading row, so columns are read in Selection sheet order (A to J)." :
+      mode === "adhoc" ? ", no heading row, so the columns are worked out from what they hold." : ", no heading row, so columns are read in Sheet 1 order (A to O).");
     let switchNote = "";
     if (c.looksOther) {
-      const o = MODES[other()];
-      switchNote = '<div class="switch-note"><b>This looks like ' + esc(o.label) + ".</b> The headings match that format, not " + esc(M().label) + '.<br><button type="button" id="switchBtn">Format as ' + esc(o.label) + "</button></div>";
+      const o = MODES[c.looksOther];
+      switchNote = '<div class="switch-note"><b>This looks like ' + esc(o.label) + ".</b> The headings match that format, not " + esc(M().label) + '.<br><button type="button" id="switchBtn" data-mode="' + c.looksOther + '">Format as ' + esc(o.label) + "</button></div>";
     }
     if (clinic) { renderClinic(c, switchNote); return; }
+    if (mode === "adhoc") { renderAdhoc(c, switchNote); return; }
     const issues = [];
     if (c.missingCols.length) issues.push("These columns weren't found in the heading row: " + c.missingCols.join(", ") + ".");
     if (c.badDates) issues.push(c.badDates + " row" + (c.badDates === 1 ? " has" : "s have") + " no date completed that could be read (expected dd/mm/yyyy). The date is missing from Name and EventDate or ElearningCompletionDate for " + (c.badDates === 1 ? "it" : "them") + ".");
@@ -313,20 +442,45 @@
     if (issues.length) h += '<ul class="issues">' + issues.map(i => "<li>" + esc(i) + "</li>").join("") + "</ul>";
     const shown = ["FullName", "TypeName", "EventTypeID", "Name", "Grouper", "Medium", "LengthHours", "EventDate", "Scheduled", "Completed", "Email"];
     h += '<p class="hint">EngagementNotes, ElearningCompletionDate and Facilitator1 are blank, so they’re not shown here. Add the facilitators in Facilitator1 once the rows are in the list. The download and copies include all 14 Sheet 2 columns.</p>';
-    h += '<div class="tablewrap"><table><thead><tr><th scope="col">#</th>' + shown.map(s => '<th scope="col">' + s + "</th>").join("") + "</tr></thead><tbody>" +
+    show(h + rowTable(c, shown));
+  }
+
+  function renderAdhoc(c, switchNote) {
+    const n = c.rows.length, good = c.rows.filter(r => r.ok).length;
+    const issues = [];
+    if (c.missingCols.length) issues.push((c.header ? "These columns weren't found in the heading row: " : "These columns couldn't be found: ") + c.missingCols.join(", ") + ".");
+    if (c.badDates) issues.push(c.badDates + " row" + (c.badDates === 1 ? " has" : "s have") + " no event date that could be read (expected like 04/12/2026 10:00 or 4 Dec 2026 10:00). Give a date and time on the right to use for rows without one.");
+    if (c.noEmail) issues.push(c.noEmail + " row" + (c.noEmail === 1 ? " has" : "s have") + " no email.");
+    if (c.noName) issues.push(c.noName + " row" + (c.noName === 1 ? " has" : "s have") + " no name.");
+    let h = switchNote;
+    if (c.noType) {
+      h += '<div class="unmatched"><b>Choose the event type</b><p class="hint" style="margin:.35rem 0 0">' +
+        (typesError ? "The event types list couldn’t be loaded. Reload the page to try again." : "Pick it from the Event type list above. It fills TypeName, EventTypeID, Medium and LengthHours, and starts the Name.") + "</p></div>";
+    }
+    h += '<p class="summary">' + (!n ? "No attendees found." : good === n ? n + " row" + (n === 1 ? "" : "s") + " ready to upload." : good + " of " + n + " rows ready to upload.") + "</p>";
+    if (issues.length) h += '<ul class="issues">' + issues.map(i => "<li>" + esc(i) + "</li>").join("") + "</ul>";
+    const dateCol = c.rows.length ? c.rows[0].dateCol : "EventDate";
+    const shown = ["FullName", "TypeName", "EventTypeID", "Name", "Medium", "LengthHours", dateCol, "Scheduled", "Completed", "Email"];
+    h += '<p class="hint">Grouper, EngagementNotes, ' + (dateCol === "EventDate" ? "ElearningCompletionDate" : "EventDate") + " and Facilitator1 are blank, so they’re not shown here. The download and copies include all 14 Sheet 2 columns.</p>";
+    show(h + rowTable(c, shown));
+  }
+
+  // The preview table for the clinic and ad hoc formats: rows missing
+  // something are highlighted, with the missing cells marked.
+  function rowTable(c, shown) {
+    return '<div class="tablewrap"><table><thead><tr><th scope="col">#</th>' + shown.map(s => '<th scope="col">' + s + "</th>").join("") + "</tr></thead><tbody>" +
       c.rows.map((r, i) => '<tr' + (r.ok ? "" : ' class="warn"') + '><td class="num">' + (i + 1) + "</td>" + shown.map(s => {
         const val = r.v[s];
-        const miss = (s === "EventDate" && !r.dt) || ((s === "FullName" || s === "Email") && !val);
-        const shownVal = miss ? (s === "EventDate" && r.rawDate ? "Can't read “" + r.rawDate + "”" : "Missing") : val;
+        const miss = (s === r.dateCol && !r.dt) || ((s === "FullName" || s === "Email") && !val) || (s === "TypeName" && !r.matched);
+        const shownVal = miss ? (s === r.dateCol && r.rawDate ? "Can't read “" + r.rawDate + "”" : s === "TypeName" ? "Not chosen" : "Missing") : val;
         return "<td" + (miss ? ' class="miss"' : (["EventTypeID", "LengthHours", "Scheduled", "Completed"].includes(s) ? ' class="num"' : "")) + ">" + esc(shownVal) + "</td>";
       }).join("") + "</tr>").join("") + "</tbody></table></div>";
-    show(h);
   }
 
   function show(h) {
     els.result.innerHTML = h;
     const sw = $("switchBtn");
-    if (sw) sw.addEventListener("click", () => setMode(other(), true));
+    if (sw) sw.addEventListener("click", () => setMode(sw.dataset.mode, true));
   }
 
   /* ---------- switching format ---------- */
@@ -340,13 +494,15 @@
     $("uploadHint").textContent = d.uploadHint;
     $("modeHint").textContent = d.modeHint;
     els.data.placeholder = d.placeholder;
-    $("notes-coh").hidden = m !== "coh";
-    $("notes-clinic").hidden = m !== "clinic";
+    Object.keys(MODES).forEach(k => { $("notes-" + k).hidden = k !== m; });
+    els.adhocOpts.hidden = m !== "adhoc";
     update();
     if (focusData) say("Formatting as " + d.label + ".");
     track("attendee_mode", { mode: m });
   }
   els.mode.addEventListener("change", () => setMode(els.mode.value, true));
+  els.evType.addEventListener("change", () => { update(); track("attendee_adhoc_type", { eventTypeId: els.evType.value }); });
+  els.evDate.addEventListener("input", update);
 
   let timer = 0;
   els.data.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(update, 150); });
@@ -361,8 +517,8 @@
     if (/\.(xlsx|xlsm)$/i.test(f.name)) {
       const big = FocusActions.tooBig(f, "sheet"); if (big) return say(big);
       f.arrayBuffer().then(FocusActions.readXlsx).then(book => {
-        const has = sh => sh.rows.length && columnMap(sh.rows).header;
-        const named = s => M().sheet.test(s.name.trim());
+        const has = sh => sh.rows.length && mapFor(sh.rows).header;
+        const named = s => !!M().sheet && M().sheet.test(s.name.trim());
         const sheet = book.sheets.find(s => named(s) && has(s)) || book.sheets.find(has) ||
           book.sheets.find(named) || book.sheets[0];
         if (!sheet || !sheet.rows.length) return say("There's no data in " + f.name + ".");
@@ -385,9 +541,13 @@
   /* ---------- exports ---------- */
   const outValue = (r, col) => (col in r.v ? r.v[col] : "");
   function checkReady() {
-    if (!current || !current.rows.length) { say(mode === "clinic" ? "Paste or upload the QI Clinic bookings first." : "Paste or upload the attendee export first."); return false; }
+    if (!current || !current.rows.length) { say(mode === "clinic" ? "Paste or upload the QI Clinic bookings first." : mode === "adhoc" ? "Paste or upload the attendee list first." : "Paste or upload the attendee export first."); return false; }
+    if (mode === "adhoc" && current.noType) { say("Choose the event type first."); els.evType.focus(); return false; }
     if (mode === "clinic" && current.rows.some(r => !r.ok)) {
       return confirm("Some bookings are missing a name, email or slot date. Export them anyway, with those columns blank?");
+    }
+    if (mode === "adhoc") {
+      return current.rows.every(r => r.ok) || confirm("Some rows are missing a name, email or event date. Export them anyway, with those columns blank?");
     }
     if (current.unmatched.length || current.badDates) {
       return confirm("Some rows aren't matched to an event type or have no date. Export them anyway, with those columns blank?");
@@ -437,7 +597,17 @@
   /* ---------- example (made-up people) ---------- */
   function loadExample() {
     if (els.data.value.trim() && !confirm("Replace what you've entered with the example?")) return;
-    const ex = mode === "clinic" ? [
+    if (mode === "adhoc" && !els.evType.value) {
+      const t = typeChoices().find(x => key(x.medium) !== "elearning");
+      if (t) els.evType.value = String(t.eventTypeId);
+    }
+    const ex = mode === "adhoc" ? [
+      ["Full Name", "Email", "Event date"],
+      ["Alex Morgan", "alex.morgan@example.nhs.uk", "04/12/2026 10:00"],
+      ["Sam Patel", "sam.patel@example.nhs.uk", "04/12/2026 10:00"],
+      ["Jo Okafor", "jo.okafor@example.nhs.uk", "4 Dec 2026 10:00"],
+      ["Chris Lee", "chris.lee@example.nhs.uk", "04/12/2026 10:00"]
+    ] : mode === "clinic" ? [
       CLINIC_COLS,
       ["1", "01/12/2026 09:14", "01/12/2026 09:16", "alex.morgan@example.nhs.uk", "Alex Morgan", "", "3", "4 Dec 2026 10:00", "Alex Morgan", "alex.morgan@example.nhs.uk"],
       ["2", "01/12/2026 11:02", "01/12/2026 11:05", "sam.patel@example.nhs.uk", "Sam Patel", "", "4", "4 Dec 2026 10:30", "Sam Patel", "sam.patel@example.nhs.uk"],
@@ -464,7 +634,7 @@
     fields: 'section.panel[aria-labelledby="data-h"]',
     afterOpen: () => update(),
     explain: { off: true },  // never send attendee rows to Copilot
-    reset: () => { els.data.value = ""; setMode("coh"); },
+    reset: () => { els.data.value = ""; els.evType.value = ""; els.evDate.value = ""; setMode("coh"); },
     ready: () => !!(current && current.rows.length),
     exports: [
       { type: "xlsx", label: "Download for SharePoint (.xlsx)", hint: "Sheet 2 columns, ready to copy into the list", run: downloadXlsx },
@@ -477,12 +647,13 @@
   /* ---------- start ---------- */
   // COH bookings is the default each visit (browsers can otherwise restore the last choice).
   els.mode.value = "coh";
+  els.evType.value = ""; els.evDate.value = "";
   // Event types used to be editable on the page and kept in localStorage.
   try { localStorage.removeItem("focus.attendee_upload.eventTypes"); localStorage.removeItem("focus.attendee_upload.seenDefaults"); } catch (e) { /* nothing kept */ }
   fetch(TYPES_URL, { credentials: "same-origin", cache: "no-cache" })
     .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(doc => { types = Array.isArray(doc.eventTypes) ? doc.eventTypes : []; })
     .catch(() => { typesError = true; say("The event types list couldn’t be loaded. Reload the page to try again."); })
-    .then(update);
+    .then(() => { fillTypes(); update(); });
   update();
 })();
