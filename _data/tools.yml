@@ -171,4 +171,4 @@
   status: Alpha
   hidden: true
   group: Admin
-  description: Turn the weekly course attendee export into rows for the SharePoint training list, with a table of event types you can add to.
+  description: Turn the weekly course attendee export (COH bookings), QI Clinic bookings from Microsoft Forms or a bespoke event's attendee list into rows for the SharePoint training list.

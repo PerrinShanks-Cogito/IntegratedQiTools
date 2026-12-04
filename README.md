@@ -224,6 +224,29 @@ Dates are read as dd/mm/yyyy or dd-Mon-yy (two-digit years under 30 are
 are skipped. Two things differ from the Office Script: it also strips
 `CITI Academy:`, and it matches course names whatever their spacing.
 
+### Other formats
+
+The **What are you formatting?** list on the right switches from COH bookings
+(the default) to:
+
+- **QI Clinic bookings (Microsoft Forms)**: the Selection sheet of the clinic
+  workbook, or the Forms export, following the `ClinicFormConversion` Office
+  Script. FullName is Name (E), Email is Email (D), EventDate is Slot Details
+  (H) as `dd/mm/yyyy hh:mm AM/PM`, Name is `QI Clinic` and that date, and the
+  event type is fixed (QI Clinic, 19, Online, 0.5 hours). Facilitators are
+  added by hand.
+- **Bespoke or ad hoc events**: any list with Full Name (or First Name and
+  Last Name), Email and the event date and time. With a heading row the
+  columns are found by name; without one, the column with `@` in it is Email,
+  the column of dates is the date, and the other text column is Full Name (or
+  the first two are First Name and Last Name). Choose the **Event type** from
+  the same event types list as COH bookings: it fills TypeName, EventTypeID,
+  Medium and LengthHours, and Name is the event type (without a leading
+  `CITI:` etc.) then ` dd/mm/yyyy` from the event date (no date for
+  eLearning). The date goes in ElearningCompletionDate for elearning event
+  types, otherwise EventDate. **Event date and time** on the right fills rows
+  that have no date.
+
 ### Event types
 
 The page looks course names up in `attendee_upload/event_types.json`. Don't
